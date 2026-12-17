@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kratos-py"
+version = "0.1.0"
+description = "Python async microservice client & toolkit compatible with go-kratos v3"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "protobuf>=5.26.0",
+    "googleapis-common-protos>=1.63.0",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+grpc = [
+    "grpcio>=1.64.0",
+    "grpcio-status>=1.64.0",
+]
+ws = [
+    "websockets>=13.0",
+]
+otel = [
+    "opentelemetry-api>=1.25.0",
+]
+protoc = [
+    "grpcio-tools>=1.64.0",
+]
+all = [
+    "kratos-py[grpc,ws,otel,protoc]",
+]
+
+[project.scripts]
+protoc-gen-py-http = "kratos.protoc.http:main"
+protoc-gen-py-errors = "kratos.protoc.errors:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kratos"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+    "grpcio>=1.64.0",
+    "grpcio-status>=1.64.0",
+    "grpcio-tools>=1.64.0",
+    "websockets>=13.0",
+    "opentelemetry-api>=1.25.0",
+    "opentelemetry-sdk>=1.25.0",
+]

@@ -1,0 +1,169 @@
+syntax = "proto3";
+
+package testservice.v1;
+
+import "google/api/annotations.proto";
+import "google/api/httpbody.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/wrappers.proto";
+
+enum ItemKind {
+  ITEM_KIND_UNSPECIFIED = 0;
+  ITEM_KIND_BOOK = 1;
+  ITEM_KIND_MUSIC = 2;
+}
+
+message ItemFilter {
+  string category = 1;
+  int32 min_price = 2;
+}
+
+message Item {
+  string id = 1;
+  string name = 2;
+  ItemKind kind = 3;
+}
+
+message GetItemRequest {
+  string id = 1;
+  ItemFilter filter = 2;
+  repeated string tags = 3;
+  map<string, string> labels = 4;
+  ItemKind kind = 5;
+  optional bool include_deleted = 6;
+  bytes token = 7;
+  google.protobuf.Timestamp since = 8;
+  google.protobuf.Duration ttl = 9;
+  google.protobuf.Int32Value limit = 10;
+  google.protobuf.BytesValue raw_sig = 11;
+  google.protobuf.FieldMask read_mask = 12;
+}
+
+message GetItemReply {
+  Item item = 1;
+}
+
+message CreateItemRequest {
+  Item item = 1;
+  google.protobuf.FieldMask update_mask = 2;
+}
+
+message CreateItemReply {
+  Item item = 1;
+}
+
+message UpdateItemRequest {
+  string id = 1;
+  bool force = 2;
+  Item item = 3;
+}
+
+message UpdateItemReply {
+  Item item = 1;
+}
+
+message DownloadBlobRequest {
+  string id = 1;
+}
+
+message UploadBlobRequest {
+  string id = 1;
+  google.api.HttpBody body = 2;
+}
+
+message UploadBlobReply {
+  int64 size = 1;
+  string content_type = 2;
+}
+
+message StreamEventsRequest {
+  string topic = 1;
+  int32 count = 2;
+}
+
+message EventReply {
+  int32 seq = 1;
+  string payload = 2;
+}
+
+message MetricPoint {
+  string name = 1;
+  double value = 2;
+}
+
+message CollectMetricsRequest {
+  string source = 1;
+  bool dry_run = 2;
+  MetricPoint point = 3;
+}
+
+message CollectMetricsReply {
+  int32 received = 1;
+  double total = 2;
+  string source = 3;
+}
+
+message ChatMessage {
+  string room = 1;
+  string text = 2;
+}
+
+service TestService {
+  rpc GetItem(GetItemRequest) returns (GetItemReply) {
+    option (google.api.http) = {
+      get: "/v1/items/{id}"
+    };
+  }
+
+  rpc CreateItem(CreateItemRequest) returns (CreateItemReply) {
+    option (google.api.http) = {
+      post: "/v1/items"
+      body: "*"
+    };
+  }
+
+  rpc UpdateItemBodyField(UpdateItemRequest) returns (UpdateItemReply) {
+    option (google.api.http) = {
+      patch: "/v1/items/{id}"
+      body: "item"
+      response_body: "item"
+    };
+  }
+
+  rpc DownloadBlob(DownloadBlobRequest) returns (google.api.HttpBody) {
+    option (google.api.http) = {
+      get: "/v1/blobs/{id}"
+    };
+  }
+
+  rpc UploadBlob(UploadBlobRequest) returns (UploadBlobReply) {
+    option (google.api.http) = {
+      post: "/v1/blobs/{id}"
+      body: "body"
+    };
+  }
+
+  rpc StreamEvents(StreamEventsRequest) returns (stream EventReply) {
+    option (google.api.http) = {
+      get: "/v1/events/{topic}"
+    };
+  }
+
+  rpc CollectMetrics(stream CollectMetricsRequest) returns (CollectMetricsReply) {
+    option (google.api.http) = {
+      post: "/v1/metrics/{source}"
+      body: "point"
+    };
+  }
+
+  rpc Chat(stream ChatMessage) returns (stream ChatMessage) {
+    option (google.api.http) = {
+      get: "/v1/chat/{room}"
+    };
+  }
+
+  // Method without google.api.http to verify omitempty=true vs omitempty=false
+  rpc InternalPing(GetItemRequest) returns (GetItemReply);
+}
