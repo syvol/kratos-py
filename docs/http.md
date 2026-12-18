@@ -15,7 +15,7 @@ from kratos import middleware
 from kratos.transport import http
 
 async with http.Client(
-    "http://127.0.0.1:8000",          # 支持 http://、https://、127.0.0.1:8000 或 discovery:///svc
+    "http://127.0.0.1:8000",          # 支持 http://、https://、127.0.0.1:8000、kubernetes://svc.ns:http 或 discovery:///svc
     timeout=3.0,                      # 默认超时（秒）
     user_agent="my-py-service/1.0",
     middlewares=[

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+import re
 
 import httpx
 
@@ -13,8 +14,42 @@ from kratos.transport.base import Header
 
 CONTENT_TYPE_JSON = "application/json"
 SCHEME_DISCOVERY = "discovery"
+SCHEME_KUBERNETES = "kubernetes"
 SCHEME_HTTP = "http"
 SCHEME_HTTPS = "https"
+
+_DISCOVERY_URI_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*)://(.*)$")
+
+
+def is_discovery_scheme(scheme: str) -> bool:
+    """Return True if ``scheme`` is a Kratos service-discovery scheme (``discovery`` or ``kubernetes``)."""
+    return scheme in (SCHEME_DISCOVERY, SCHEME_KUBERNETES)
+
+
+def parse_discovery_endpoint(raw_endpoint: str) -> tuple[str, str] | None:
+    """Parse ``kubernetes://...`` or ``discovery:///...`` endpoints without relying on host:port URL parsing.
+
+    ``kubernetes://`` strictly uses two-slash form (``kubernetes://<service>[.<namespace>][:<port>]``).
+    """
+    raw = raw_endpoint.strip()
+    m = _DISCOVERY_URI_RE.match(raw)
+    if m is None:
+        return None
+    scheme = m.group(1).lower()
+    if not is_discovery_scheme(scheme):
+        return None
+    rest = m.group(2)
+    if scheme == SCHEME_KUBERNETES:
+        if rest.startswith("/") or not rest.strip():
+            raise ValueError(
+                f"Invalid kubernetes:// endpoint {raw_endpoint!r}: "
+                "expected 'kubernetes://<service>[.<namespace>][:<port>]'"
+            )
+        return scheme, rest.strip()
+    target = (rest[1:] if rest.startswith("/") else rest).strip()
+    if not target:
+        raise ValueError(f"Invalid {scheme}:// endpoint {raw_endpoint!r}: missing service target")
+    return scheme, target
 
 
 @dataclass
@@ -161,8 +196,11 @@ class WithCallMetadata(CallOption):
 __all__ = [
     "CONTENT_TYPE_JSON",
     "SCHEME_DISCOVERY",
+    "SCHEME_KUBERNETES",
     "SCHEME_HTTP",
     "SCHEME_HTTPS",
+    "is_discovery_scheme",
+    "parse_discovery_endpoint",
     "CallInfo",
     "default_call_info",
     "CallOption",

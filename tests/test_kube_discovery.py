@@ -24,7 +24,7 @@ from kratos.contrib.registry import (
 )
 from kratos.selector import filter as node_filter
 from kratos.selector.resolver import Resolver
-from kratos.transport import grpc as kgrpc
+from kratos.transport import grpc as kgrpc, http
 
 
 class _ChunkedAsyncStream(httpx.AsyncByteStream):
@@ -81,6 +81,32 @@ def test_parse_kube_target() -> None:
         namespace="prod",
         port_hint=9000,
     )
+    assert parse_kube_target("kubernetes://my-svc.prod:grpc", default_namespace="default") == KubeTarget(
+        service="my-svc",
+        namespace="prod",
+        port_hint="grpc",
+    )
+
+    assert http.parse_target("kubernetes://my-svc.prod:http", insecure=True) == http.Target(
+        scheme="kubernetes",
+        authority="",
+        endpoint="my-svc.prod:http",
+    )
+    assert http.parse_target("kubernetes://prod/my-svc:9000", insecure=True) == http.Target(
+        scheme="kubernetes",
+        authority="",
+        endpoint="prod/my-svc:9000",
+    )
+
+    # Strictly reject three-slash kubernetes:/// and non-kubernetes schemes
+    with pytest.raises(ValueError):
+        parse_kube_target("kubernetes:///my-svc.prod:grpc")
+    with pytest.raises(ValueError):
+        parse_kube_target("discovery:///prod/my-svc:9000")
+    with pytest.raises(ValueError):
+        http.parse_target("kubernetes:///my-svc.prod:grpc", insecure=True)
+    with pytest.raises(ValueError):
+        kgrpc.ClientChannel("kubernetes:///my-svc.prod:grpc")
 
     with pytest.raises(ValueError):
         parse_kube_target("")
@@ -88,6 +114,47 @@ def test_parse_kube_target() -> None:
         parse_kube_target("prod/")
     with pytest.raises(ValueError):
         parse_kube_target("/my-svc")
+    with pytest.raises(ValueError):
+        parse_kube_target("a/b/c")
+    with pytest.raises(ValueError):
+        http.parse_target("kubernetes://", insecure=True)
+    with pytest.raises(ValueError):
+        http.parse_target("kubernetes:///", insecure=True)
+
+
+async def test_kubernetes_scheme_auto_instantiates_kube_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+    monkeypatch.delenv("KUBERNETES_SERVICE_PORT", raising=False)
+
+    # Without KUBERNETES_SERVICE_HOST, omitting discovery on kubernetes:// invokes KubeDiscovery()
+    with pytest.raises(ValueError, match="KUBERNETES_SERVICE_HOST"):
+        kgrpc.ClientChannel("kubernetes://order-service.prod:grpc")
+    with pytest.raises(ValueError, match="KUBERNETES_SERVICE_HOST"):
+        http.Client("kubernetes://order-service.prod:http")
+
+    # Generic discovery:/// still requires an explicit discovery instance
+    with pytest.raises(ValueError, match="requires a discovery instance"):
+        kgrpc.ClientChannel("discovery:///order-service")
+    with pytest.raises(ValueError, match="requires a discovery instance"):
+        http.Client("discovery:///order-service")
+
+    # KubeDiscovery must be paired with kubernetes://, not discovery:///
+    async with KubeDiscovery(api_server="http://127.0.0.1:8001") as kube_disc:
+        with pytest.raises(ValueError, match="kubernetes://"):
+            kgrpc.ClientChannel("discovery:///order-service", discovery=kube_disc)
+        with pytest.raises(ValueError, match="kubernetes://"):
+            http.Client("discovery:///order-service", discovery=kube_disc)
+
+    # With in-cluster env vars, both clients construct an owned KubeDiscovery and close it cleanly
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "127.0.0.1")
+    monkeypatch.setenv("KUBERNETES_SERVICE_PORT", "6443")
+    ch = kgrpc.ClientChannel("kubernetes://order-service.prod:grpc")
+    assert ch._owned_discovery is not None
+    await ch.close()
+
+    cli = http.Client("kubernetes://order-service.prod:http")
+    assert cli._owned_discovery is not None
+    await cli.close()
 
 
 async def test_kube_endpoints_get_watch_and_410_gone_recovery(tmp_path: pathlib.Path) -> None:
@@ -499,8 +566,9 @@ async def test_kube_discovery_e2e_with_real_grpc_servers(
             resource="endpoints",
             httpx_transport=httpx.MockTransport(kube_handler),
         ) as kube_disc:
+            # 1. Two-slash kubernetes:// for gRPC
             async with kgrpc.ClientChannel(
-                "discovery:///testservice.prod:grpc",
+                "kubernetes://testservice.prod:grpc",
                 discovery=kube_disc,
                 selector_builder=selector.wrr.new_builder(),
                 block=True,
@@ -513,6 +581,27 @@ async def test_kube_discovery_e2e_with_real_grpc_servers(
                     hits[rep.item.name] += 1
 
                 assert hits == {"pod-1": 3, "pod-2": 3}
+
+            # 2. Two-slash kubernetes:// for HTTP
+            http_hits: dict[int, int] = {18081: 0, 18082: 0}
+
+            async def backend_http_handler(request: httpx.Request) -> httpx.Response:
+                assert request.url.port in http_hits
+                http_hits[request.url.port] += 1
+                return httpx.Response(200, json={"ok": True})
+
+            async with http.Client(
+                "kubernetes://testservice.prod:http",
+                discovery=kube_disc,
+                selector_builder=selector.wrr.new_builder(),
+                block=True,
+                timeout=3.0,
+                httpx_transport=httpx.MockTransport(backend_http_handler),
+            ) as cli:
+                for i in range(6):
+                    resp = await cli.invoke("GET", f"/v1/items/{i}", None, dict)
+                    assert resp == {"ok": True}
+            assert http_hits == {18081: 3, 18082: 3}
     finally:
         keep_watch_open.set()
         await asyncio.gather(srv1.stop(), srv2.stop())

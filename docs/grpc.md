@@ -13,7 +13,7 @@ Go 语言的 `grpc-go` 开放了纯 Go 的 `resolver.Builder` 与 `balancer.Buil
 `kratos-py` 的 `ClientChannel` 完整实现了 `grpc.aio.Channel` 的鸭子类型接口（`unary_unary`、`unary_stream`、`stream_unary`、`stream_stream`、`close` 等），因此：
 
 - **标准 `*_pb2_grpc.py` 生成的 `Stub` 无需任何修改**即可直接传入 `ClientChannel`；
-- 当 `endpoint` 为 `discovery:///service-name` 时，内部自动维护按节点地址缓存的 **`SubChannelPool`**，通过 `Resolver` + `Selector` 选出目标节点，并在每次 RPC 结束后通过 `DoneFunc` 回传延迟与错误给 `P2C/EWMA`。
+- 当 `endpoint` 为 `kubernetes://service.namespace:grpc` 或 `discovery:///service-name` 时，内部自动维护按节点地址缓存的 **`SubChannelPool`**，通过 `Resolver` + `Selector` 选出目标节点，并在每次 RPC 结束后通过 `DoneFunc` 回传延迟与错误给 `P2C/EWMA`。
 
 ### 1. 直连与服务发现模式
 

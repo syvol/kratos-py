@@ -5,6 +5,7 @@ from kratos.transport.http.calloption import (
     SCHEME_DISCOVERY,
     SCHEME_HTTP,
     SCHEME_HTTPS,
+    SCHEME_KUBERNETES,
     Accept,
     CallInfo,
     CallOption,
@@ -17,6 +18,8 @@ from kratos.transport.http.calloption import (
     WithCallMetadata,
     WithCallNodeFilters,
     default_call_info,
+    is_discovery_scheme,
+    parse_discovery_endpoint,
 )
 from kratos.transport.http.client import Client, Target, new_client, parse_target
 from kratos.transport.http.codec import (
@@ -67,8 +70,11 @@ __all__ = [
     "HTTPTransport",
     "CONTENT_TYPE_JSON",
     "SCHEME_DISCOVERY",
+    "SCHEME_KUBERNETES",
     "SCHEME_HTTP",
     "SCHEME_HTTPS",
+    "is_discovery_scheme",
+    "parse_discovery_endpoint",
     "CallInfo",
     "default_call_info",
     "CallOption",

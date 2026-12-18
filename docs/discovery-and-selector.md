@@ -47,11 +47,15 @@ from kratos.registry import Discovery, Registrar, ServiceInstance, Watcher
     from kratos.selector import p2c
     from kratos.transport import grpc as kgrpc, http
 
-    # 集群内无参即可自动加载 ServiceAccount Token、CA 与当前 Namespace
+    # 方式 1（集群内最简）：省略 discovery 参数时，kubernetes:// 会自动创建集群内 KubeDiscovery
+    # async with kgrpc.ClientChannel("kubernetes://order-service.prod:grpc", block=True) as ch:
+    #     ...
+
+    # 方式 2（推荐生产）：显式配置 resource="endpointslices" 并由 HTTP 与 gRPC 客户端共享
     async with KubeDiscovery(resource="endpointslices") as kube_disc:
         # 1. gRPC 客户端：使用 SubChannelPool 直连每个 Pod + P2C(EWMA) 负载均衡
         async with kgrpc.ClientChannel(
-            "discovery:///order-service.prod:grpc",
+            "kubernetes://order-service.prod:grpc",
             discovery=kube_disc,
             selector_builder=p2c.new_builder(),
             block=True,
@@ -61,7 +65,7 @@ from kratos.registry import Discovery, Registrar, ServiceInstance, Watcher
 
         # 2. HTTP 客户端：复用同一份 KubeDiscovery
         async with http.Client(
-            "discovery:///order-service.prod:http",
+            "kubernetes://order-service.prod:http",
             discovery=kube_disc,
             block=True,
         ) as cli:
@@ -87,18 +91,18 @@ from kratos.registry import Discovery, Registrar, ServiceInstance, Watcher
     instances = await kube_disc.get_service("order-service:grpc")
     ```
 
-### 2. 支持的 `discovery:///` URI 格式与端口推导
+### 2. 支持的 `kubernetes://` URI 格式与端口推导
 
-`KubeDiscovery` 会自动解析 `discovery:///` 后的目标字符串：
+`KubeDiscovery` 使用双斜杠 `kubernetes://` 目标格式，解析规则如下：
 
-| `discovery:///` 目标 | 解析出的 Service | 解析出的 Namespace | 端口过滤 (`port_hint`) |
+| `kubernetes://` 目标 | 解析出的 Service | 解析出的 Namespace | 端口过滤 (`port_hint`) |
 | :--- | :--- | :--- | :--- |
-| `discovery:///order-service` | `order-service` | 当前 Pod Namespace（默认 `default`） | 无（按协议自动匹配） |
-| `discovery:///order-service:9000` | `order-service` | 当前 Pod Namespace | 仅端口号 `9000` |
-| `discovery:///order-service:grpc` | `order-service` | 当前 Pod Namespace | 仅端口名 `grpc` |
-| `discovery:///order-service.prod:9000` | `order-service` | `prod` | 仅端口号 `9000` |
-| `discovery:///order-service.prod.svc.cluster.local:grpc` | `order-service` | `prod` | 仅端口名 `grpc` |
-| `discovery:///prod/order-service:9000` | `order-service` | `prod` | 仅端口号 `9000` |
+| `kubernetes://order-service` | `order-service` | 当前 Pod Namespace（默认 `default`） | 无（按协议自动匹配） |
+| `kubernetes://order-service:9000` | `order-service` | 当前 Pod Namespace | 仅端口号 `9000` |
+| `kubernetes://order-service:grpc` | `order-service` | 当前 Pod Namespace | 仅端口名 `grpc` |
+| `kubernetes://order-service.prod:9000` | `order-service` | `prod` | 仅端口号 `9000` |
+| `kubernetes://order-service.prod.svc.cluster.local:grpc` | `order-service` | `prod` | 仅端口名 `grpc` |
+| `kubernetes://prod/order-service:9000` | `order-service` | `prod` | 仅端口号 `9000` |
 
 **协议推导规则**：
 
@@ -127,7 +131,7 @@ kube_disc = KubeDiscovery(resource="endpointslices")
 
 # 仅将流量路由到同可用区 Pod（通过 Downward API 或节点标签注入 POD_ZONE）
 channel = kgrpc.ClientChannel(
-    "discovery:///payment.prod:grpc",
+    "kubernetes://payment.prod:grpc",
     discovery=kube_disc,
     selector_builder=p2c.new_builder(),
     node_filters=[node_filter.metadata("zone", os.environ["POD_ZONE"])],

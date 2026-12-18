@@ -21,9 +21,12 @@ from kratos.transport.http.calloption import (
     SCHEME_DISCOVERY,
     SCHEME_HTTP,
     SCHEME_HTTPS,
+    SCHEME_KUBERNETES,
     CallInfo,
     CallOption,
     default_call_info,
+    is_discovery_scheme,
+    parse_discovery_endpoint,
 )
 from kratos.transport.http.codec import (
     DecodeErrorFunc,
@@ -48,6 +51,9 @@ class Target:
 
 
 def parse_target(endpoint: str, *, insecure: bool) -> Target:
+    disc = parse_discovery_endpoint(endpoint)
+    if disc is not None:
+        return Target(scheme=disc[0], authority="", endpoint=disc[1])
     raw = endpoint.strip()
     if "://" not in raw:
         prefix = SCHEME_HTTP if insecure else SCHEME_HTTPS
@@ -107,7 +113,26 @@ class Client:
         builder = selector_builder if selector_builder is not None else selector.global_selector()
         self._selector: selector.Selector = builder.build()
         self._resolver: Resolver | None = None
-        if self._discovery is not None and self._target.scheme == SCHEME_DISCOVERY:
+        self._owned_discovery: Any = None
+        if is_discovery_scheme(self._target.scheme):
+            if self._target.scheme == SCHEME_DISCOVERY and self._discovery is not None:
+                from kratos.contrib.registry.kubernetes import KubeDiscovery
+
+                if isinstance(self._discovery, KubeDiscovery):
+                    raise ValueError(
+                        "KubeDiscovery uses the 'kubernetes://' scheme "
+                        "(e.g. 'kubernetes://service.namespace:port'), not 'discovery:///'"
+                    )
+            if self._discovery is None:
+                if self._target.scheme == SCHEME_KUBERNETES:
+                    from kratos.contrib.registry.kubernetes import KubeDiscovery
+
+                    self._owned_discovery = KubeDiscovery()
+                    self._discovery = self._owned_discovery
+                else:
+                    raise ValueError(
+                        f"{self._target.scheme}:/// endpoint {endpoint!r} requires a discovery instance"
+                    )
             self._resolver = Resolver(
                 self._discovery,
                 self._target.endpoint,
@@ -147,6 +172,8 @@ class Client:
         self._closed = True
         if self._resolver is not None:
             await self._resolver.close()
+        if self._owned_discovery is not None:
+            await self._owned_discovery.close()
         await self._http.aclose()
 
     async def __aenter__(self) -> Client:

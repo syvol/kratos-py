@@ -24,8 +24,10 @@ from kratos.selector.base import DoneFunc, DoneInfo, Node, NodeFilter, peer_cont
 from kratos.selector.resolver import Resolver
 from kratos.transport.base import Header, client_transport_context
 from kratos.transport.grpc.transport import GRPCTransport
+from kratos.transport.http.calloption import SCHEME_KUBERNETES, parse_discovery_endpoint
 
 _SCHEME_DISCOVERY = "discovery"
+_SCHEME_KUBERNETES = SCHEME_KUBERNETES
 _SCHEME_GRPC = "grpc"
 _SCHEME_GRPCS = "grpcs"
 
@@ -781,23 +783,39 @@ class ClientChannel:
         self._grpc_options = list(grpc_options)
         self._interceptors = list(interceptors)
 
-        parsed = urlparse(endpoint if "://" in endpoint else f"grpc://{endpoint}")
-        self._is_discovery = parsed.scheme == _SCHEME_DISCOVERY
-        self._insecure = tls_credentials is None and parsed.scheme != _SCHEME_GRPCS
-
         builder = selector_builder if selector_builder is not None else selector.global_selector()
         self._selector: selector.Selector = builder.build()
         self._resolver: Resolver | None = None
+        self._owned_discovery: Any = None
         self._direct_channel: grpc.aio.Channel | None = None
         self._subchannels: dict[str, grpc.aio.Channel] = {}
         self._stale_close_tasks: set[asyncio.Task[None]] = set()
         self._started = False
         self._closed = False
 
-        if self._is_discovery:
+        disc_parsed = parse_discovery_endpoint(endpoint)
+        if disc_parsed is not None:
+            scheme, service_name = disc_parsed
+            self._is_discovery = True
+            self._insecure = tls_credentials is None
+            if scheme == _SCHEME_DISCOVERY and self._discovery is not None:
+                from kratos.contrib.registry.kubernetes import KubeDiscovery
+
+                if isinstance(self._discovery, KubeDiscovery):
+                    raise ValueError(
+                        "KubeDiscovery uses the 'kubernetes://' scheme "
+                        "(e.g. 'kubernetes://service.namespace:port'), not 'discovery:///'"
+                    )
             if self._discovery is None:
-                raise ValueError(f"discovery:/// endpoint {endpoint!r} requires a discovery instance")
-            service_name = parsed.path[1:] if len(parsed.path) > 1 else parsed.netloc
+                if scheme == _SCHEME_KUBERNETES:
+                    from kratos.contrib.registry.kubernetes import KubeDiscovery
+
+                    self._owned_discovery = KubeDiscovery()
+                    self._discovery = self._owned_discovery
+                else:
+                    raise ValueError(
+                        f"{scheme}:/// endpoint {endpoint!r} requires a discovery instance"
+                    )
             self._resolver = Resolver(
                 self._discovery,
                 service_name,
@@ -808,6 +826,10 @@ class ClientChannel:
                 deduplicate_endpoints=True,
                 on_nodes_updated=self._on_nodes_updated,
             )
+        else:
+            parsed = urlparse(endpoint if "://" in endpoint else f"grpc://{endpoint}")
+            self._is_discovery = False
+            self._insecure = tls_credentials is None and parsed.scheme != _SCHEME_GRPCS
 
     def _create_raw_channel(self, target: str) -> grpc.aio.Channel:
         if self._insecure:
@@ -870,6 +892,8 @@ class ClientChannel:
         self._closed = True
         if self._resolver is not None:
             await self._resolver.close()
+        if self._owned_discovery is not None:
+            await self._owned_discovery.close()
 
         channels_to_close: list[grpc.aio.Channel] = []
         if self._direct_channel is not None:

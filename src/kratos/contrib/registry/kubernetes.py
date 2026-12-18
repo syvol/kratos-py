@@ -40,18 +40,28 @@ class KubeTarget:
 
 
 def parse_kube_target(target: str, default_namespace: str = "default") -> KubeTarget:
-    """Parse a Kratos ``discovery:///`` target into a :class:`KubeTarget`.
+    """Parse a Kratos ``kubernetes://`` target into a :class:`KubeTarget`.
 
-    Supported forms (matching ``sercand/kuberesolver`` & K8s DNS conventions):
+    Supported forms:
 
-    - ``"my-svc"``
-    - ``"my-svc:9000"``
-    - ``"my-svc:grpc"``
-    - ``"my-svc.prod:9000"``
-    - ``"my-svc.prod.svc.cluster.local:grpc"``
-    - ``"prod/my-svc:9000"``
+    - ``"kubernetes://my-svc"`` / ``"my-svc"``
+    - ``"kubernetes://my-svc:9000"`` / ``"my-svc:9000"``
+    - ``"kubernetes://my-svc:grpc"`` / ``"my-svc:grpc"``
+    - ``"kubernetes://my-svc.prod:9000"`` / ``"my-svc.prod:9000"``
+    - ``"kubernetes://my-svc.prod.svc.cluster.local:grpc"``
+    - ``"kubernetes://prod/my-svc:9000"`` / ``"prod/my-svc:9000"``
     """
     raw = target.strip()
+    if raw.startswith("kubernetes://"):
+        raw = raw[len("kubernetes://") :].strip()
+        if raw.startswith("/"):
+            raise ValueError(
+                f"Invalid Kubernetes discovery target {target!r}: expected 'kubernetes://<target>'"
+            )
+    elif "://" in raw:
+        raise ValueError(
+            f"Invalid Kubernetes discovery target {target!r}: expected 'kubernetes://<target>'"
+        )
     if not raw:
         raise ValueError("Kubernetes discovery target cannot be empty")
 
@@ -62,7 +72,10 @@ def parse_kube_target(target: str, default_namespace: str = "default") -> KubeTa
         raw_port = raw_port.strip()
         if raw_port:
             if raw_port.isdigit():
-                port_hint = int(raw_port)
+                parsed_port = int(raw_port)
+                if parsed_port <= 0:
+                    raise ValueError(f"Invalid port in Kubernetes discovery target {target!r}")
+                port_hint = parsed_port
             else:
                 port_hint = raw_port
 
@@ -71,9 +84,11 @@ def parse_kube_target(target: str, default_namespace: str = "default") -> KubeTa
         raise ValueError(f"Invalid Kubernetes discovery target {target!r}: missing service name")
 
     if "/" in host_part:
-        ns, svc = host_part.split("/", 1)
-        ns = ns.strip()
-        svc = svc.strip()
+        slash_parts = host_part.split("/")
+        if len(slash_parts) != 2:
+            raise ValueError(f"Invalid Kubernetes discovery target {target!r}")
+        ns = slash_parts[0].strip()
+        svc = slash_parts[1].strip()
         if not ns or not svc:
             raise ValueError(f"Invalid Kubernetes discovery target {target!r}")
         return KubeTarget(service=svc, namespace=ns, port_hint=port_hint)
