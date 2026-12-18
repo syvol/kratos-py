@@ -43,6 +43,10 @@ class HTTPTransport:
     def operation(self) -> str:
         return self._operation
 
+    @operation.setter
+    def operation(self, value: str) -> None:
+        self._operation = value
+
     @property
     def request_header(self) -> Header:
         return self._request_header

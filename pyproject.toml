@@ -16,9 +16,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+server = [
+    "uvicorn>=0.30.0",
+]
 grpc = [
     "grpcio>=1.64.0",
     "grpcio-status>=1.64.0",
+    "grpcio-health-checking>=1.64.0",
+    "grpcio-reflection>=1.64.0",
 ]
 ws = [
     "websockets>=13.0",
@@ -30,7 +35,7 @@ protoc = [
     "grpcio-tools>=1.64.0",
 ]
 all = [
-    "kratos-py[grpc,ws,otel,protoc]",
+    "kratos-py[server,grpc,ws,otel,protoc]",
 ]
 
 [project.scripts]
@@ -49,8 +54,11 @@ testpaths = ["tests"]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",
+    "uvicorn>=0.30.0",
     "grpcio>=1.64.0",
     "grpcio-status>=1.64.0",
+    "grpcio-health-checking>=1.64.0",
+    "grpcio-reflection>=1.64.0",
     "grpcio-tools>=1.64.0",
     "websockets>=13.0",
     "opentelemetry-api>=1.25.0",

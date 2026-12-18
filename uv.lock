@@ -25,6 +25,15 @@ wheels = [
 ]
 
 [[package]]
+name = "click"
+version = "8.5.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/45/37/edbf1b0707709013c0cf2e8317e03d97ed29bf4cac709fe328904ae92a38/click-8.5.1.tar.gz", hash = "sha256:9bbfada76703fd1d784b83eea012e3e8c6a001a876543ef104fa56aaaeb072b4", size = 399151, upload-time = "2026-11-06T17:37:01.021Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/31/7d/164b7ffc8624fe9efb4221bf9af485d5c1e41b9ae118045d2b6dc5457d8b/click-8.5.1-py3-none-any.whl", hash = "sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37", size = 126163, upload-time = "2026-11-06T17:36:59.287Z" },
+]
+
+[[package]]
 name = "colorama"
 version = "0.4.6"
 source = { registry = "https://pypi.org/simple" }
@@ -104,6 +113,32 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/ac/3a/3b26ca9e1b35d920b8c05c001b206f1328b24867967af7b9c08eb6281f43/grpcio-1.86.1-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:8c191200b485985436b4d39b1ad4ded8eec2174ffebac8546b61808525b43864", size = 8348506, upload-time = "2026-12-14T19:07:32.375Z" },
     { url = "https://files.pythonhosted.org/packages/32/d0/e9532448da629bcdf71875a9754b4a7438debc88279dc5425ebc7fa47ee8/grpcio-1.86.1-cp315-cp315-win32.whl", hash = "sha256:1920f3636cc3f73bb6ccbc5e13d0258ee32f589cd883a82c8312ebee3d04d49e", size = 4634202, upload-time = "2026-12-14T19:07:34.443Z" },
     { url = "https://files.pythonhosted.org/packages/60/49/c6df86d370cafd7ba4574eec30e9ae68181de31f7a1a6770aad389158a84/grpcio-1.86.1-cp315-cp315-win_amd64.whl", hash = "sha256:bc7fb2ad8b52f29d246da6b3029fd5f578721cf582fe09b794294fc069a01e33", size = 5520870, upload-time = "2026-12-14T19:07:36.583Z" },
+]
+
+[[package]]
+name = "grpcio-health-checking"
+version = "1.86.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "grpcio" },
+    { name = "protobuf" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f7/94/0d25791c7323f9d86ac35da1b986b46316f85fa98c07204cefef16627c65/grpcio_health_checking-1.86.1.tar.gz", hash = "sha256:f7eec6c3ad97cf43c6bd08b610e0e33e12c7d9c500a0372a841aceb6f1f5c7b9", size = 18152, upload-time = "2026-12-14T19:11:43.069Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d6/2e/2aa595dcb24310b64969ec449f20251fe7fb2792126932466b3daf30a30c/grpcio_health_checking-1.86.1-py3-none-any.whl", hash = "sha256:7a84c2fb81365cfc128085499b7195f0c10a07fe757d8bc8e51cae40e4782fad", size = 20014, upload-time = "2026-12-14T19:10:24.152Z" },
+]
+
+[[package]]
+name = "grpcio-reflection"
+version = "1.86.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "grpcio" },
+    { name = "protobuf" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/cd/1a/85a866f3ec3459f5e0d203f96e802916a1dc8787fa3088ccba2b6c43b902/grpcio_reflection-1.86.1.tar.gz", hash = "sha256:c29a0ef4531107241239d4c903bb2ec2046b63963802c917ed603cf3f431a3b8", size = 19450, upload-time = "2026-12-14T19:11:47.885Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/15/2d/9db289d59c6ccf7e2532f815412810296cbc7f96599e3d31ae1a20bd1ca6/grpcio_reflection-1.86.1-py3-none-any.whl", hash = "sha256:c698845d883fed3daf767425a59e27bb97f118f69780749ddf4a1f98aa0b8934", size = 22989, upload-time = "2026-12-14T19:11:33.79Z" },
 ]
 
 [[package]]
@@ -250,13 +285,18 @@ dependencies = [
 [package.optional-dependencies]
 all = [
     { name = "grpcio" },
+    { name = "grpcio-health-checking" },
+    { name = "grpcio-reflection" },
     { name = "grpcio-status" },
     { name = "grpcio-tools" },
     { name = "opentelemetry-api" },
+    { name = "uvicorn" },
     { name = "websockets" },
 ]
 grpc = [
     { name = "grpcio" },
+    { name = "grpcio-health-checking" },
+    { name = "grpcio-reflection" },
     { name = "grpcio-status" },
 ]
 otel = [
@@ -265,6 +305,9 @@ otel = [
 protoc = [
     { name = "grpcio-tools" },
 ]
+server = [
+    { name = "uvicorn" },
+]
 ws = [
     { name = "websockets" },
 ]
@@ -272,12 +315,15 @@ ws = [
 [package.dev-dependencies]
 dev = [
     { name = "grpcio" },
+    { name = "grpcio-health-checking" },
+    { name = "grpcio-reflection" },
     { name = "grpcio-status" },
     { name = "grpcio-tools" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-sdk" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
+    { name = "uvicorn" },
     { name = "websockets" },
 ]
 
@@ -285,25 +331,31 @@ dev = [
 requires-dist = [
     { name = "googleapis-common-protos", specifier = ">=1.63.0" },
     { name = "grpcio", marker = "extra == 'grpc'", specifier = ">=1.64.0" },
+    { name = "grpcio-health-checking", marker = "extra == 'grpc'", specifier = ">=1.64.0" },
+    { name = "grpcio-reflection", marker = "extra == 'grpc'", specifier = ">=1.64.0" },
     { name = "grpcio-status", marker = "extra == 'grpc'", specifier = ">=1.64.0" },
     { name = "grpcio-tools", marker = "extra == 'protoc'", specifier = ">=1.64.0" },
     { name = "httpx", specifier = ">=0.27.0" },
-    { name = "kratos-py", extras = ["grpc", "ws", "otel", "protoc"], marker = "extra == 'all'" },
+    { name = "kratos-py", extras = ["server", "grpc", "ws", "otel", "protoc"], marker = "extra == 'all'" },
     { name = "opentelemetry-api", marker = "extra == 'otel'", specifier = ">=1.25.0" },
     { name = "protobuf", specifier = ">=5.26.0" },
+    { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.30.0" },
     { name = "websockets", marker = "extra == 'ws'", specifier = ">=13.0" },
 ]
-provides-extras = ["grpc", "ws", "otel", "protoc", "all"]
+provides-extras = ["server", "grpc", "ws", "otel", "protoc", "all"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "grpcio", specifier = ">=1.64.0" },
+    { name = "grpcio-health-checking", specifier = ">=1.64.0" },
+    { name = "grpcio-reflection", specifier = ">=1.64.0" },
     { name = "grpcio-status", specifier = ">=1.64.0" },
     { name = "grpcio-tools", specifier = ">=1.64.0" },
     { name = "opentelemetry-api", specifier = ">=1.25.0" },
     { name = "opentelemetry-sdk", specifier = ">=1.25.0" },
     { name = "pytest", specifier = ">=8.0.0" },
     { name = "pytest-asyncio", specifier = ">=0.24.0" },
+    { name = "uvicorn", specifier = ">=0.30.0" },
     { name = "websockets", specifier = ">=13.0" },
 ]
 
@@ -424,6 +476,19 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/f6/cc/6253133b5bb138fc3306cebfbda2c520f545d36b5be2c7255cc528bb45d6/typing_extensions-4.16.0.tar.gz", hash = "sha256:dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5", size = 113555, upload-time = "2026-07-02T08:40:05.92Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl", hash = "sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8", size = 45571, upload-time = "2026-07-02T08:40:04.659Z" },
+]
+
+[[package]]
+name = "uvicorn"
+version = "0.58.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "click" },
+    { name = "h11" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2c/8f/89bff6f7703a2663a234374ee3ae9ec6b99815cb4cfbec2b9f78f781b749/uvicorn-0.58.0.tar.gz", hash = "sha256:fa388b2da85283ab6fe2d656cff2c5e067c510b10db907ef71b5903deca4c62f", size = 119380, upload-time = "2026-12-16T10:15:27.532Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0c/91/6f86d2781c752382f77f9b7f1dbbbaafd5172e9cc7b36a9804f99a0d9007/uvicorn-0.58.0-py3-none-any.whl", hash = "sha256:438461e63406d4d7688c70cfe5b83ac9bbb3dae0554e653fe4d154c64665603e", size = 89603, upload-time = "2026-12-16T10:15:26.102Z" },
 ]
 
 [[package]]

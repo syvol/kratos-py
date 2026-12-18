@@ -114,6 +114,9 @@ service TestService {
   rpc GetItem(GetItemRequest) returns (GetItemReply) {
     option (google.api.http) = {
       get: "/v1/items/{id}"
+      additional_bindings {
+        get: "/v1/legacy/items/{id}"
+      }
     };
   }
 

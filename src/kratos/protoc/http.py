@@ -1,4 +1,4 @@
-"""protoc-gen-py-http: Python protoc plugin generating typed async Kratos HTTP clients."""
+"""protoc-gen-py-http: Python protoc plugin generating typed async Kratos HTTP servers and clients."""
 
 from __future__ import annotations
 
@@ -79,6 +79,7 @@ class _MethodSpec:
     service_full_name: str
     name: str
     snake_name: str
+    binding_index: int
     operation_const: str
     operation_alias: str
     operation_value: str
@@ -86,6 +87,7 @@ class _MethodSpec:
     reply_msg: _MessageInfo
     http_method: str
     path_template: str
+    has_vars: bool
     has_body: bool
     body_field: str
     body_query_name: str
@@ -198,6 +200,87 @@ def _extract_rule_method_and_path(
     return http_method, path
 
 
+def _build_method_spec(
+    *,
+    service_type: str,
+    service_full_name: str,
+    svc_upper: str,
+    method_proto: descriptor_pb2.MethodDescriptorProto,
+    binding_index: int,
+    http_method: str,
+    path: str,
+    body: str,
+    response_body: str,
+    type_index: dict[str, _MessageInfo],
+) -> _MethodSpec:
+    req_msg = type_index[method_proto.input_type]
+    rep_msg = type_index[method_proto.output_type]
+
+    has_body = False
+    body_field = ""
+    body_query_name = ""
+    body_http_body = False
+    body_message = False
+    if body == "*":
+        has_body = True
+        body_field = "*"
+        body_http_body = req_msg.full_name == _HTTP_BODY_FULL_NAME
+    elif body:
+        fd = req_msg.fields_by_name.get(body)
+        if fd is None:
+            raise ValueError(
+                f"body field {body!r} not found on request message {req_msg.full_name} for {path}"
+            )
+        has_body = True
+        body_field = body
+        body_query_name = fd.json_name
+        body_http_body = fd.is_http_body
+        body_message = fd.is_singular_message
+
+    response_body_field = ""
+    response_body_fi: _FieldInfo | None = None
+    response_body_http_body = False
+    if response_body and response_body != "*":
+        rfd = rep_msg.fields_by_name.get(response_body)
+        if rfd is None:
+            raise ValueError(
+                f"response_body field {response_body!r} not found on reply message {rep_msg.full_name} for {path}"
+            )
+        response_body_field = response_body
+        response_body_fi = rfd
+        response_body_http_body = rfd.is_http_body
+
+    snake_name = to_snake(method_proto.name)
+    op_const = f"OPERATION_{svc_upper}_{snake_name.upper()}"
+    op_alias = f"Operation{service_type}{method_proto.name}"
+    return _MethodSpec(
+        service_type=service_type,
+        service_full_name=service_full_name,
+        name=method_proto.name,
+        snake_name=snake_name,
+        binding_index=binding_index,
+        operation_const=op_const,
+        operation_alias=op_alias,
+        operation_value=f"/{service_full_name}/{method_proto.name}",
+        request_msg=req_msg,
+        reply_msg=rep_msg,
+        http_method=http_method,
+        path_template=path,
+        has_vars="{" in path,
+        has_body=has_body,
+        body_field=body_field,
+        body_query_name=body_query_name,
+        body_http_body=body_http_body,
+        body_message=body_message,
+        response_body_field=response_body_field,
+        response_body_field_info=response_body_fi,
+        response_body_http_body=response_body_http_body,
+        reply_http_body=rep_msg.full_name == _HTTP_BODY_FULL_NAME,
+        client_streaming=bool(method_proto.client_streaming),
+        server_streaming=bool(method_proto.server_streaming),
+    )
+
+
 def _collect_service_methods(
     file_proto: descriptor_pb2.FileDescriptorProto,
     service_proto: descriptor_pb2.ServiceDescriptorProto,
@@ -205,110 +288,261 @@ def _collect_service_methods(
     *,
     omitempty: bool,
     omitempty_prefix: str,
-) -> list[_MethodSpec]:
+) -> tuple[list[_MethodSpec], list[_MethodSpec]]:
+    """Return (server_routes, client_methods).
+
+    server_routes includes all additional_bindings plus the primary rule.
+    client_methods includes only the primary rule per RPC (matching go-kratos MethodSets).
+    """
     pkg = file_proto.package
     service_full_name = f"{pkg}.{service_proto.name}" if pkg else service_proto.name
     svc_upper = to_snake(service_proto.name).upper()
-    methods: list[_MethodSpec] = []
+    server_routes: list[_MethodSpec] = []
+    client_methods: list[_MethodSpec] = []
 
     for m in service_proto.method:
         has_http = m.HasField("options") and m.options.HasExtension(annotations_pb2.http)
         if has_http:
             rule = m.options.Extensions[annotations_pb2.http]
-            http_method, path = _extract_rule_method_and_path(
+            bind_idx = 0
+            for bind in rule.additional_bindings:
+                b_method, b_path = _extract_rule_method_and_path(
+                    bind, service_full_name, m.name, omitempty_prefix
+                )
+                server_routes.append(
+                    _build_method_spec(
+                        service_type=service_proto.name,
+                        service_full_name=service_full_name,
+                        svc_upper=svc_upper,
+                        method_proto=m,
+                        binding_index=bind_idx,
+                        http_method=b_method,
+                        path=b_path,
+                        body=bind.body,
+                        response_body=bind.response_body,
+                        type_index=type_index,
+                    )
+                )
+                bind_idx += 1
+
+            p_method, p_path = _extract_rule_method_and_path(
                 rule, service_full_name, m.name, omitempty_prefix
             )
-            body = rule.body
-            response_body = rule.response_body
-        elif not omitempty and not m.client_streaming and not m.server_streaming:
-            http_method = "POST"
-            path = f"{omitempty_prefix}/{service_full_name}/{m.name}"
-            body = "*"
-            response_body = ""
-        else:
-            continue
-
-        req_msg = type_index[m.input_type]
-        rep_msg = type_index[m.output_type]
-
-        has_body = False
-        body_field = ""
-        body_query_name = ""
-        body_http_body = False
-        body_message = False
-        if body == "*":
-            has_body = True
-            body_field = "*"
-            body_http_body = req_msg.full_name == _HTTP_BODY_FULL_NAME
-        elif body:
-            fd = req_msg.fields_by_name.get(body)
-            if fd is None:
-                raise ValueError(
-                    f"body field {body!r} not found on request message {req_msg.full_name} for {path}"
-                )
-            has_body = True
-            body_field = body
-            body_query_name = fd.json_name
-            body_http_body = fd.is_http_body
-            body_message = fd.is_singular_message
-
-        response_body_field = ""
-        response_body_fi: _FieldInfo | None = None
-        response_body_http_body = False
-        if response_body and response_body != "*":
-            rfd = rep_msg.fields_by_name.get(response_body)
-            if rfd is None:
-                raise ValueError(
-                    f"response_body field {response_body!r} not found on reply message {rep_msg.full_name} for {path}"
-                )
-            response_body_field = response_body
-            response_body_fi = rfd
-            response_body_http_body = rfd.is_http_body
-
-        snake_name = to_snake(m.name)
-        op_const = f"OPERATION_{svc_upper}_{snake_name.upper()}"
-        op_alias = f"Operation{service_proto.name}{m.name}"
-        methods.append(
-            _MethodSpec(
+            primary_spec = _build_method_spec(
                 service_type=service_proto.name,
                 service_full_name=service_full_name,
-                name=m.name,
-                snake_name=snake_name,
-                operation_const=op_const,
-                operation_alias=op_alias,
-                operation_value=f"/{service_full_name}/{m.name}",
-                request_msg=req_msg,
-                reply_msg=rep_msg,
-                http_method=http_method,
-                path_template=path,
-                has_body=has_body,
-                body_field=body_field,
-                body_query_name=body_query_name,
-                body_http_body=body_http_body,
-                body_message=body_message,
-                response_body_field=response_body_field,
-                response_body_field_info=response_body_fi,
-                response_body_http_body=response_body_http_body,
-                reply_http_body=rep_msg.full_name == _HTTP_BODY_FULL_NAME,
-                client_streaming=bool(m.client_streaming),
-                server_streaming=bool(m.server_streaming),
+                svc_upper=svc_upper,
+                method_proto=m,
+                binding_index=bind_idx,
+                http_method=p_method,
+                path=p_path,
+                body=rule.body,
+                response_body=rule.response_body,
+                type_index=type_index,
             )
-        )
-    return methods
+            server_routes.append(primary_spec)
+            client_methods.append(primary_spec)
+        elif not omitempty and not m.client_streaming and not m.server_streaming:
+            fallback_path = f"{omitempty_prefix}/{service_full_name}/{m.name}"
+            spec = _build_method_spec(
+                service_type=service_proto.name,
+                service_full_name=service_full_name,
+                svc_upper=svc_upper,
+                method_proto=m,
+                binding_index=0,
+                http_method="POST",
+                path=fallback_path,
+                body="*",
+                response_body="",
+                type_index=type_index,
+            )
+            server_routes.append(spec)
+            client_methods.append(spec)
+
+    return server_routes, client_methods
 
 
 def _qual_type(msg: _MessageInfo) -> str:
     return f"{_module_alias(msg.module_path)}.{msg.qual_name}"
 
 
+def _render_server_section(
+    lines: list[str],
+    exported: list[str],
+    svc_name: str,
+    server_routes: list[_MethodSpec],
+    client_methods: list[_MethodSpec],
+) -> None:
+    svc_snake = to_snake(svc_name)
+    srv_proto_cls = f"{svc_name}HTTPServer"
+    reg_fn = f"register_{svc_snake}_http_server"
+    reg_alias = f"Register{svc_name}HTTPServer"
+    exported.extend([srv_proto_cls, reg_fn, reg_alias])
+
+    # Server Protocol
+    lines.extend(
+        [
+            "",
+            "",
+            f"class {srv_proto_cls}(Protocol):",
+            f'    """Async Kratos HTTP server interface for {svc_name}."""',
+            "",
+        ]
+    )
+    for m in client_methods:
+        req_t = _qual_type(m.request_msg)
+        rep_t = _qual_type(m.reply_msg)
+        if m.client_streaming and m.server_streaming:
+            lines.append(
+                f"    async def {m.snake_name}(self, stream: http.WebSocketServerStream[{req_t}, {rep_t}]) -> None: ..."
+            )
+        elif m.client_streaming:
+            lines.append(
+                f"    async def {m.snake_name}(self, stream: http.WebSocketServerStream[{req_t}, {rep_t}]) -> {rep_t} | None: ..."
+            )
+        elif m.server_streaming:
+            lines.append(
+                f"    async def {m.snake_name}(self, req: {req_t}, stream: http.SSEServerStream[{rep_t}]) -> None: ..."
+            )
+        else:
+            lines.append(
+                f"    async def {m.snake_name}(self, req: {req_t}) -> {rep_t}: ..."
+            )
+
+    # Registration function
+    lines.extend(
+        [
+            "",
+            "",
+            f"def {reg_fn}(server: http.Server, srv: Any) -> None:",
+            f'    """Register {svc_name} HTTP routes onto server."""',
+            '    r = server.route("/")',
+        ]
+    )
+
+    for m in server_routes:
+        req_t = _qual_type(m.request_msg)
+        handler_name = f"_{svc_snake}_{m.snake_name}_{m.binding_index}_handler"
+
+        lines.append("")
+        lines.append(f"    async def {handler_name}(ctx: http.Context) -> None:")
+        lines.append(f"        method_fn = _resolve_handler(srv, {m.snake_name!r}, {m.name!r})")
+
+        if m.client_streaming:
+            bf_arg = f", body_field={m.body_field!r}" if m.body_message else ""
+            lines.extend(
+                [
+                    f"        stream = await http.new_websocket_server_stream(ctx, {req_t}{bf_arg})",
+                    f"        ctx.set_operation({m.operation_const})",
+                    "        async def _invoke(_req: Any) -> Any:",
+                    "            ret = await method_fn(stream)",
+                ]
+            )
+            if not m.server_streaming:
+                lines.extend(
+                    [
+                        "            if ret is not None and not stream.sent_any:",
+                        "                await stream.send_and_close(ret)",
+                    ]
+                )
+            lines.extend(
+                [
+                    "            return None",
+                    "        h = ctx.middleware(_invoke)",
+                    "        stream_err: BaseException | None = None",
+                    "        try:",
+                    "            await h(None)",
+                    "        except BaseException as exc:",
+                    "            stream_err = exc",
+                    "        await stream.close(stream_err)",
+                ]
+            )
+            lines.append(
+                f'    r.handle("GET", {m.path_template!r}, {handler_name}, is_streaming=True)'
+            )
+        elif m.server_streaming:
+            lines.append(f"        in_msg = {req_t}()")
+            if m.has_body:
+                if m.body_field in ("*", ""):
+                    lines.append("        await ctx.bind(in_msg)")
+                elif m.body_message or m.body_http_body:
+                    lines.append(f"        await ctx.bind(in_msg.{m.body_field})")
+                else:
+                    lines.append(f"        setattr(in_msg, {m.body_field!r}, await ctx.bind(Any))")
+            if not m.has_body or m.body_field != "*":
+                lines.append("        ctx.bind_query(in_msg)")
+            if m.has_vars:
+                lines.append("        ctx.bind_vars(in_msg)")
+            lines.extend(
+                [
+                    "        stream = http.new_sse_server_stream(ctx)",
+                    f"        ctx.set_operation({m.operation_const})",
+                    "        async def _invoke(req: Any) -> Any:",
+                    "            if inspect.isasyncgenfunction(method_fn):",
+                    "                async for item in method_fn(req):",
+                    "                    await stream.send(item)",
+                    "            else:",
+                    "                await method_fn(req, stream)",
+                    "            return None",
+                    "        h = ctx.middleware(_invoke)",
+                    "        stream_err: BaseException | None = None",
+                    "        try:",
+                    "            await h(in_msg)",
+                    "        except BaseException as exc:",
+                    "            stream_err = exc",
+                    "        await stream.close(stream_err)",
+                ]
+            )
+            lines.append(
+                f"    r.handle({m.http_method!r}, {m.path_template!r}, {handler_name}, is_streaming=True)"
+            )
+        else:
+            lines.append(f"        in_msg = {req_t}()")
+            if m.has_body:
+                if m.body_field in ("*", ""):
+                    lines.append("        await ctx.bind(in_msg)")
+                elif m.body_message or m.body_http_body:
+                    lines.append(f"        await ctx.bind(in_msg.{m.body_field})")
+                else:
+                    lines.append(f"        setattr(in_msg, {m.body_field!r}, await ctx.bind(Any))")
+            if not m.has_body or m.body_field != "*":
+                lines.append("        ctx.bind_query(in_msg)")
+            if m.has_vars:
+                lines.append("        ctx.bind_vars(in_msg)")
+            lines.extend(
+                [
+                    f"        ctx.set_operation({m.operation_const})",
+                    "        async def _invoke(req: Any) -> Any:",
+                    "            return await method_fn(req)",
+                    "        h = ctx.middleware(_invoke)",
+                    "        out = await h(in_msg)",
+                ]
+            )
+            if m.reply_http_body:
+                lines.append("        await ctx.blob(200, http.body_content_type(out), out.data)")
+            elif m.response_body_http_body:
+                lines.append(
+                    f"        await ctx.blob(200, http.body_content_type(out.{m.response_body_field}), out.{m.response_body_field}.data)"
+                )
+            elif m.response_body_field:
+                lines.append(f"        await ctx.result(200, out.{m.response_body_field})")
+            else:
+                lines.append("        await ctx.result(200, out)")
+            lines.append(
+                f"    r.handle({m.http_method!r}, {m.path_template!r}, {handler_name})"
+            )
+
+    lines.extend(["", f"{reg_alias} = {reg_fn}", ""])
+
+
 def _render_http_file(
     file_proto: descriptor_pb2.FileDescriptorProto,
-    services_methods: list[tuple[str, list[_MethodSpec]]],
+    services_data: list[tuple[str, list[_MethodSpec], list[_MethodSpec]]],
     type_index: dict[str, _MessageInfo],
 ) -> str:
     modules_needed: set[str] = set()
-    for _, methods in services_methods:
-        for m in methods:
+    for _, server_routes, client_methods in services_data:
+        for m in (*server_routes, *client_methods):
             modules_needed.add(m.request_msg.module_path)
             modules_needed.add(m.reply_msg.module_path)
             if (
@@ -324,8 +558,9 @@ def _render_http_file(
         "",
         "from __future__ import annotations",
         "",
+        "import inspect",
         "from collections.abc import Mapping, Sequence",
-        "from typing import Any",
+        "from typing import Any, Protocol",
         "",
         "from kratos.transport import http",
     ]
@@ -337,18 +572,30 @@ def _render_http_file(
             "",
             "_SUPPORT_PACKAGE_IS_VERSION_3 = http.SUPPORT_PACKAGE_IS_VERSION_3",
             "",
+            "",
+            "def _resolve_handler(srv: Any, snake_name: str, pascal_name: str) -> Any:",
+            "    fn = getattr(srv, snake_name, None)",
+            "    if fn is not None:",
+            "        return fn",
+            "    fn = getattr(srv, pascal_name, None)",
+            "    if fn is not None:",
+            "        return fn",
+            '    raise NotImplementedError(f"{type(srv).__name__} does not implement {snake_name} or {pascal_name}")',
+            "",
         ]
     )
 
     exported: list[str] = []
 
-    for svc_name, methods in services_methods:
-        for m in methods:
+    for svc_name, server_routes, client_methods in services_data:
+        for m in client_methods:
             lines.append(f"{m.operation_const} = {m.operation_value!r}")
             exported.append(m.operation_const)
             if m.operation_alias != m.operation_const:
                 lines.append(f"{m.operation_alias} = {m.operation_const}")
                 exported.append(m.operation_alias)
+
+        _render_server_section(lines, exported, svc_name, server_routes, client_methods)
 
         cls_name = f"{svc_name}HTTPClient"
         exported.append(cls_name)
@@ -365,7 +612,7 @@ def _render_http_file(
             ]
         )
 
-        for m in methods:
+        for m in client_methods:
             req_t = _qual_type(m.request_msg)
             rep_t = _qual_type(m.reply_msg)
 
@@ -484,7 +731,6 @@ def _render_http_file(
                         ]
                     )
             else:
-                # Unary RPC
                 lines.extend(
                     [
                         f"    async def {m.snake_name}(",
@@ -621,23 +867,23 @@ def generate_response(request: plugin_pb2.CodeGeneratorRequest) -> plugin_pb2.Co
     for file_proto in request.proto_file:
         if file_proto.name not in targets or not file_proto.service:
             continue
-        services_methods: list[tuple[str, list[_MethodSpec]]] = []
+        services_data: list[tuple[str, list[_MethodSpec], list[_MethodSpec]]] = []
         for svc in file_proto.service:
-            methods = _collect_service_methods(
+            server_routes, client_methods = _collect_service_methods(
                 file_proto,
                 svc,
                 type_index,
                 omitempty=omitempty,
                 omitempty_prefix=omitempty_prefix,
             )
-            if methods:
-                services_methods.append((svc.name, methods))
-        if not services_methods:
+            if server_routes or client_methods:
+                services_data.append((svc.name, server_routes, client_methods))
+        if not services_data:
             continue
 
         out = response.file.add()
         out.name = _proto_path_to_http_filename(file_proto.name)
-        out.content = _render_http_file(file_proto, services_methods, type_index)
+        out.content = _render_http_file(file_proto, services_data, type_index)
 
     return response
 

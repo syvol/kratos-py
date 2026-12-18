@@ -13,11 +13,17 @@ from kratos.errors import errors_pb2
 from kratos.metadata import Metadata
 from kratos.transport.base import Header
 from kratos.transport.http.calloption import CallOption, ContentType
-from kratos.transport.http.codec import body_content_type, default_stream_codec, is_http_body
+from kratos.transport.http.codec import (
+    body_content_type,
+    default_stream_codec,
+    is_http_body,
+    stream_codec_from_headers,
+)
 from kratos.transport.http.path import build_path
 
 if TYPE_CHECKING:
     from kratos.transport.http.client import Client
+    from kratos.transport.http.context import Context
 
 TReq = TypeVar("TReq")
 TReply = TypeVar("TReply")
@@ -398,6 +404,255 @@ class LazyWebSocketClientStream(Generic[TReq, TReply]):
         await self.close(exc)
 
 
+# ---------- Server-side HTTP streams (SSE & WebSocket, matching go-kratos/transport/http/stream.go) ----------
+
+
+class SSEServerStream(Generic[TReply]):
+    """Async SSE server stream for HTTP server-streaming RPCs."""
+
+    def __init__(self, ctx: Context) -> None:
+        self._ctx = ctx
+        self._encoder = stream_codec_from_headers(ctx.header, "Accept", "Content-Type")
+        self._started = False
+        self._closed = False
+
+    def set_header(self, md: Metadata | Mapping[str, str | Sequence[str]]) -> None:
+        if isinstance(md, Metadata):
+            for k, vals in md.items():
+                for v in vals:
+                    self._ctx.reply_header.add(k, v)
+        else:
+            for k, val_or_list in md.items():
+                if isinstance(val_or_list, str):
+                    self._ctx.reply_header.add(k, val_or_list)
+                else:
+                    for v in val_or_list:
+                        self._ctx.reply_header.add(k, v)
+
+    async def send_header(self, md: Metadata | Mapping[str, str | Sequence[str]] | None = None) -> None:
+        if md is not None:
+            self.set_header(md)
+        await self._start_sse()
+
+    async def _start_sse(self) -> None:
+        if self._started:
+            return
+        self._started = True
+        self._ctx.mark_response_started()
+        hdr = self._ctx.reply_header
+        hdr.set("Content-Type", SSE_CONTENT_TYPE)
+        hdr.set("Cache-Control", "no-cache")
+        hdr.set("Connection", "keep-alive")
+        hdr.set("X-Accel-Buffering", "no")
+        raw_headers = [
+            (k.lower().encode("latin-1"), v.encode("latin-1"))
+            for k, v in hdr.to_httpx_list()
+        ]
+        await self._ctx.send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": raw_headers,
+            }
+        )
+
+    async def _send_event(self, event: str, payload: Any) -> None:
+        data = _marshal_stream_message(payload, self._encoder)
+        await self._start_sse()
+        lines = [f"event: {event}\n".encode("utf-8")]
+        for line in data.split(b"\n"):
+            lines.append(b"data: " + line + b"\n")
+        lines.append(b"\n")
+        await self._ctx.send(
+            {
+                "type": "http.response.body",
+                "body": b"".join(lines),
+                "more_body": True,
+            }
+        )
+
+    async def send(self, msg: TReply) -> None:
+        """Send a single message as an SSE 'message' event."""
+        if self._closed:
+            raise errors.internal_server("STREAM_CLOSED", "SSE server stream is closed")
+        await self._send_event("message", msg)
+
+    async def close(self, err: BaseException | None = None) -> None:
+        """Finalize the SSE stream. Re-raises err if headers were not sent yet."""
+        if self._closed:
+            return
+        if err is not None and not self._started:
+            self._closed = True
+            raise err
+        self._closed = True
+        if err is not None:
+            se = errors.from_error(err)
+            payload = se.to_proto() if se is not None else errors.internal_server("SSE_ERROR", str(err)).to_proto()
+            await self._send_event("error", payload)
+        else:
+            await self._start_sse()
+        await self._ctx.send(
+            {
+                "type": "http.response.body",
+                "body": b"",
+                "more_body": False,
+            }
+        )
+
+
+def new_sse_server_stream(ctx: Context) -> SSEServerStream[Any]:
+    """Create a new SSEServerStream bound to ctx."""
+    return SSEServerStream(ctx)
+
+
+class WebSocketServerStream(Generic[TReq, TReply]):
+    """Async WebSocket server stream for HTTP client-streaming & bidi-streaming RPCs."""
+
+    def __init__(
+        self,
+        ctx: Context,
+        req_type: type[TReq],
+        *,
+        body_field: str = "",
+    ) -> None:
+        self._ctx = ctx
+        self._req_type = req_type
+        self._body_field = body_field
+        self._encoder = stream_codec_from_headers(ctx.header, "Accept", "Content-Type")
+        self._decoder = stream_codec_from_headers(ctx.header, "Content-Type", "Accept")
+        self._accepted = False
+        self._disconnected = False
+        self._closed = False
+        self._sent_any = False
+
+    @property
+    def sent_any(self) -> bool:
+        return self._sent_any
+
+    async def accept(self) -> None:
+        if self._accepted:
+            return
+        if self._ctx.scope.get("type") != "websocket":
+            raise errors.bad_request("WEBSOCKET_REQUIRED", "endpoint requires a WebSocket upgrade")
+        msg = await self._ctx.receive()
+        if msg.get("type") == "websocket.disconnect":
+            self._disconnected = True
+            return
+        self._accepted = True
+        self._ctx.mark_response_started()
+        raw_headers = [
+            (k.lower().encode("latin-1"), v.encode("latin-1"))
+            for k, v in self._ctx.reply_header.to_httpx_list()
+        ]
+        await self._ctx.send({"type": "websocket.accept", "headers": raw_headers})
+
+    async def recv(self) -> TReq | None:
+        """Receive and decode the next client frame (binding query & path vars), or None on EOF."""
+        if self._closed or self._disconnected:
+            return None
+        msg = await self._ctx.receive()
+        msg_type = msg.get("type")
+        if msg_type == "websocket.disconnect":
+            self._disconnected = True
+            return None
+        if msg_type != "websocket.receive":
+            return None
+
+        text = msg.get("text")
+        raw_bytes = msg.get("bytes")
+        if text is not None:
+            data = text.encode("utf-8")
+            text_val = text
+        elif raw_bytes is not None:
+            data = bytes(raw_bytes)
+            text_val = data.decode("utf-8", errors="replace")
+        else:
+            return None
+
+        if text_val == WEBSOCKET_CONTROL_END:
+            return None
+        if text_val.startswith(WEBSOCKET_CONTROL_ERROR):
+            raise errors.internal_server(
+                "WEBSOCKET_ERROR",
+                text_val[len(WEBSOCKET_CONTROL_ERROR) :],
+            )
+
+        out = self._req_type()
+        if self._body_field:
+            sub_attr = getattr(out, self._body_field)
+            sub_decoded = _unmarshal_stream_message(data, sub_attr.__class__, self._decoder)
+            sub_attr.CopyFrom(sub_decoded)
+        else:
+            out = _unmarshal_stream_message(data, out, self._decoder)
+
+        self._ctx.bind_query(out)
+        self._ctx.bind_vars(out)
+        return out
+
+    async def send(self, msg: TReply) -> None:
+        """Encode and send a reply message frame."""
+        if self._closed or self._disconnected:
+            raise errors.internal_server("STREAM_CLOSED", "websocket server stream is closed")
+        data = _marshal_stream_message(msg, self._encoder)
+        self._sent_any = True
+        if isinstance(msg, httpbody_pb2.HttpBody):
+            await self._ctx.send({"type": "websocket.send", "bytes": data})
+        else:
+            await self._ctx.send({"type": "websocket.send", "text": data.decode("utf-8")})
+
+    async def send_and_close(self, msg: TReply) -> None:
+        """Send final reply for client-streaming RPC."""
+        await self.send(msg)
+
+    async def close(self, err: BaseException | None = None) -> None:
+        """Close the WebSocket stream, sending \\x1eerror: frame if err is provided."""
+        if self._closed:
+            return
+        self._closed = True
+        if self._disconnected or not self._accepted:
+            return
+        try:
+            if err is not None:
+                se = errors.from_error(err)
+                if se is not None:
+                    err_bytes = _marshal_stream_message(se.to_proto(), self._encoder)
+                    err_text = err_bytes.decode("utf-8", errors="replace")
+                else:
+                    err_text = str(err)
+                await self._ctx.send({"type": "websocket.send", "text": WEBSOCKET_CONTROL_ERROR + err_text})
+                await self._ctx.send({"type": "websocket.close", "code": 1011})
+            else:
+                await self._ctx.send({"type": "websocket.send", "text": WEBSOCKET_CONTROL_END})
+                await self._ctx.send({"type": "websocket.close", "code": 1000})
+        except Exception:
+            pass
+
+    def __aiter__(self) -> AsyncIterator[TReq]:
+        return self
+
+    async def __anext__(self) -> TReq:
+        msg = await self.recv()
+        if msg is None:
+            raise StopAsyncIteration
+        return msg
+
+
+async def new_websocket_server_stream(
+    ctx: Context,
+    req_type: type[TReq],
+    *,
+    body_field: str = "",
+) -> WebSocketServerStream[TReq, Any]:
+    """Accept a WebSocket upgrade on ctx and return a WebSocketServerStream."""
+    stream: WebSocketServerStream[TReq, Any] = WebSocketServerStream(
+        ctx,
+        req_type,
+        body_field=body_field,
+    )
+    await stream.accept()
+    return stream
+
+
 __all__ = [
     "SSE_CONTENT_TYPE",
     "WEBSOCKET_CONTROL_PREFIX",
@@ -406,4 +661,8 @@ __all__ = [
     "SSEClientStream",
     "WebSocketClientStream",
     "LazyWebSocketClientStream",
+    "SSEServerStream",
+    "new_sse_server_stream",
+    "WebSocketServerStream",
+    "new_websocket_server_stream",
 ]

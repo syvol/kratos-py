@@ -2,11 +2,70 @@
 
 from __future__ import annotations
 
+import socket
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
+
+
+@runtime_checkable
+class Server(Protocol):
+    """Transport server interface matching go-kratos/transport.Server."""
+
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None: ...
+
+
+@runtime_checkable
+class Endpointer(Protocol):
+    """Registry endpoint provider matching go-kratos/transport.Endpointer."""
+
+    def endpoint(self) -> str: ...
+
+
+def parse_host_port(address: str) -> tuple[str, int]:
+    """Parse '[host]:port' or 'host:port' or ':port' into (bind_host, port)."""
+    raw = address.strip()
+    if not raw:
+        return "0.0.0.0", 0
+    if raw.startswith("["):
+        end_bracket = raw.find("]")
+        if end_bracket == -1:
+            raise ValueError(f"invalid IPv6 address: {address!r}")
+        host = raw[1:end_bracket]
+        rest = raw[end_bracket + 1 :]
+        if not rest.startswith(":"):
+            raise ValueError(f"missing port in address: {address!r}")
+        return host or "::", int(rest[1:])
+    if ":" not in raw:
+        raise ValueError(f"missing port in address: {address!r}")
+    host, port_str = raw.rsplit(":", 1)
+    return host or "0.0.0.0", int(port_str)
+
+
+def _detect_local_ip() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            if ip:
+                return str(ip)
+    except OSError:
+        pass
+    return "127.0.0.1"
+
+
+def extract_host_port(address: str, actual_port: int) -> str:
+    """Resolve an advertizable host:port from bind address and actual bound port."""
+    host, _ = parse_host_port(address)
+    if host in ("", "0.0.0.0", "::"):
+        host = _detect_local_ip()
+    if ":" in host and not host.startswith("["):
+        return f"[{host}]:{actual_port}"
+    return f"{host}:{actual_port}"
 
 
 class Kind(StrEnum):
@@ -157,6 +216,10 @@ def client_transport_context(tr: Transporter) -> Iterator[Transporter]:
 
 
 __all__ = [
+    "Server",
+    "Endpointer",
+    "parse_host_port",
+    "extract_host_port",
     "Kind",
     "Header",
     "Transporter",

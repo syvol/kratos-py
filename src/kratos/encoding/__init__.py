@@ -4,9 +4,11 @@ from kratos.encoding.base import Codec, content_subtype, get_codec, register_cod
 from kratos.encoding.form_codec import (
     FORM_NAME,
     FormCodec,
+    decode_values,
     encode_field_mask,
     encode_values,
     json_camel_case,
+    json_snake_case,
 )
 from kratos.encoding.json_codec import JSONCodec
 from kratos.encoding.proto_codec import ProtoCodec
@@ -31,6 +33,8 @@ __all__ = [
     "ProtoCodec",
     "FormCodec",
     "encode_values",
+    "decode_values",
     "encode_field_mask",
     "json_camel_case",
+    "json_snake_case",
 ]
