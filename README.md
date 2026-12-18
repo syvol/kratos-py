@@ -1,6 +1,10 @@
 # kratos-py
 
+[![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://syvol.github.io/kratos-py/)
+
 与 [go-kratos v3](https://github.com/go-kratos/kratos) 协议完全互通的 Python 异步微服务框架（Client + Server + `kratos.App` + Python `protoc` 插件，Async-only / 官方 Protobuf）。
+
+> **完整中文教程与使用文档**：https://syvol.github.io/kratos-py/
 
 ## 核心特性
 
@@ -143,9 +147,12 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-## 开发与测试
+## 开发、测试与本地文档预览
 
 ```bash
 uv sync
 uv run pytest -v
+
+# 本地热重载预览教程站点
+uv run --group docs mkdocs serve
 ```

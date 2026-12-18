@@ -1,0 +1,78 @@
+site_name: kratos-py
+site_description: 与 go-kratos v3 协议完全互通的 Python 异步微服务框架教程与文档
+site_url: https://syvol.github.io/kratos-py/
+repo_url: https://github.com/syvol/kratos-py
+repo_name: syvol/kratos-py
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  language: zh
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: blue
+      toggle:
+        icon: material/brightness-7
+        name: 切换到深色模式
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: blue
+      toggle:
+        icon: material/brightness-4
+        name: 切换到浅色模式
+  features:
+    - navigation.instant
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+
+plugins:
+  - search:
+      lang:
+        - zh
+        - en
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+nav:
+  - 概览: index.md
+  - 快速上手: quickstart.md
+  - 代码生成: codegen.md
+  - 传输层指南:
+      - HTTP 客户端与服务端: http.md
+      - gRPC 客户端与服务端: grpc.md
+      - 流式通信（SSE / WebSocket / gRPC）: streaming.md
+  - 核心能力与治理:
+      - 错误处理与元数据透传: errors-and-metadata.md
+      - 中间件、熔断限流与 OTel 追踪: middleware-and-otel.md
+      - 服务发现与负载均衡: discovery-and-selector.md
+  - 生产实践:
+      - App 生命周期与 go-kratos 互通: app-and-interop.md

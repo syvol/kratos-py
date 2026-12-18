@@ -64,3 +64,6 @@ dev = [
     "opentelemetry-api>=1.25.0",
     "opentelemetry-sdk>=1.25.0",
 ]
+docs = [
+    "mkdocs-material>=9.5.0",
+]
