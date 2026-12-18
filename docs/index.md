@@ -50,7 +50,7 @@ flowchart TB
 3. **内置纯 Python `protoc` 插件**：
    安装 `kratos-py` 后即自带 `protoc-gen-py-http` 与 `protoc-gen-py-errors` 两个命令行插件，Python 开发者无需安装 Go 工具链即可生成强类型 HTTP Client/Server 桩代码与业务错误辅助函数。
 4. **协议抽象与极简核心**：
-   核心仅依赖 `protobuf`、`googleapis-common-protos` 与 `httpx`，其余能力（`uvicorn`、`grpcio`、`websockets`、`opentelemetry`、`grpcio-tools`）均通过按需 Extras 安装；服务发现仅提供标准协议抽象与内存实现，方便零负担接入企业自有注册中心。
+   核心仅依赖 `protobuf`、`googleapis-common-protos` 与 `httpx`，其余能力（`uvicorn`、`grpcio`、`websockets`、`opentelemetry`、`grpcio-tools`）均通过按需 Extras 安装；服务发现内置标准协议抽象、内存实现以及**零额外依赖的 Kubernetes 原生发现（`kratos.contrib.registry.kubernetes.KubeDiscovery`，支持 `Endpoints` / `EndpointSlices` Watch）**，同时方便零负担接入企业自有注册中心。
 
 ---
 

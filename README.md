@@ -20,6 +20,7 @@
 - **统一中间件与治理能力**：
   - `middleware.chain`、`Matcher`、`selector`、`metadata`（对齐 `PathEscape` 中文/`%` 转义）、`recovery`、`logging`（支持 `Redacter`）、`circuitbreaker`（SRE 自适应熔断）、`ratelimit`（BBR / TokenBucket 限流）、`contrib.otel.tracing`（Client & Server 双向 W3C TraceContext 传递）。
   - `selector` 支持 `WRR`（默认）、`P2C` + `EWMA`、`Random`、FNV-1a 一致性哈希 `Subset(25)`、`NodeFilter`。
+  - **零额外依赖 Kubernetes 服务发现（`kratos.contrib.registry.kubernetes.KubeDiscovery`）**：对标 Go `sercand/kuberesolver`，基于 `httpx` 直连 API Server 实时 Watch `Endpoints` / `EndpointSlices`，自动支持 Projected Token 轮换、`410 Gone` 重拉与 `zone` 同可用区路由，HTTP/gRPC 客户端通用。
 - **内置 Python `protoc` 插件**：安装 `kratos-py` 即自带 `protoc-gen-py-http`（同时生成 HTTP Server 与 HTTP Client）和 `protoc-gen-py-errors`，无需安装 Go 环境。
 
 ## 安装

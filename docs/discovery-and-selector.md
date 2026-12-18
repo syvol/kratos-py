@@ -1,6 +1,6 @@
 # 服务发现与负载均衡
 
-`kratos-py` 的核心库不绑定任何第三方注册中心 SDK，而是提供与 `go-kratos` 完全一致的 **`Discovery` / `Watcher` / `Registrar`** 协议抽象，以及完整的客户端负载均衡器（`WRR`、`P2C + EWMA`、`Random`、FNV-1a `Subset`、`NodeFilter`）。
+`kratos-py` 的核心库不绑定第三方商业注册中心 SDK，提供与 `go-kratos` 完全一致的 **`Discovery` / `Watcher` / `Registrar`** 协议抽象、内置零额外依赖的 **Kubernetes 原生服务发现（`kratos.contrib.registry.kubernetes.KubeDiscovery`，对标 Go `sercand/kuberesolver`）**，以及完整的客户端负载均衡器（`WRR`、`P2C + EWMA`、`Random`、FNV-1a `Subset`、`NodeFilter`）。
 
 ---
 
@@ -29,7 +29,162 @@ from kratos.registry import Discovery, Registrar, ServiceInstance, Watcher
 
 ---
 
-## 二、快速接入自定义注册中心
+## 二、内置 Kubernetes 服务发现（`KubeDiscovery`）
+
+在 Kubernetes 集群中，gRPC 基于 HTTP/2 长连接复用，直连 `ClusterIP` Service 时会被 `kube-proxy` 固定在单个后端 Pod 上导致负载倾斜。`kratos-py` 内置了零额外依赖的 `kratos.contrib.registry.kubernetes.KubeDiscovery`（别名 `KubeResolverDiscovery`，设计思路与 Go 生态的 [`sercand/kuberesolver`](https://github.com/sercand/kuberesolver) 一致）：
+
+- **零额外依赖**：直接复用核心库已有的 `httpx.AsyncClient` 与标准库 `ssl`，直连 Kubernetes API Server 执行 `LIST` + 流式 NDJSON `Watch`（含 `allowWatchBookmarks=true`）。
+- **双资源支持**：同时支持 `v1/Endpoints`（默认）与 `discovery.k8s.io/v1/EndpointSlices`（推荐大规模集群或需要可用区亲和路由时开启）。
+- **自动凭据与容错**：在 Pod 内自动读取 `KUBERNETES_SERVICE_HOST` / `KUBERNETES_SERVICE_PORT`、集群 CA 证书、当前 Namespace 与 Projected ServiceAccount Token（每次 `LIST` / `Watch` 动态重载 Token 文件，自动适配 Token 轮换）；遇到 `410 Gone` / `Expired` 时自动无感 re-LIST。
+- **HTTP 与 gRPC 通用**：同一份 `KubeDiscovery` 实例可同时驱动 `grpc.ClientChannel`（通过 `SubChannelPool` 直连每个 Pod IP 实现 L7 负载均衡）与 `http.Client`。
+
+### 1. 快速接入（集群内 Pod 与本地调试）
+
+=== "集群内 Pod（推荐 `endpointslices`）"
+
+    ```python
+    from kratos.contrib.registry.kubernetes import KubeDiscovery
+    from kratos.selector import p2c
+    from kratos.transport import grpc as kgrpc, http
+
+    # 集群内无参即可自动加载 ServiceAccount Token、CA 与当前 Namespace
+    async with KubeDiscovery(resource="endpointslices") as kube_disc:
+        # 1. gRPC 客户端：使用 SubChannelPool 直连每个 Pod + P2C(EWMA) 负载均衡
+        async with kgrpc.ClientChannel(
+            "discovery:///order-service.prod:grpc",
+            discovery=kube_disc,
+            selector_builder=p2c.new_builder(),
+            block=True,
+        ) as ch:
+            stub = order_pb2_grpc.OrderServiceStub(ch)
+            reply = await stub.GetOrder(order_pb2.GetOrderRequest(id="1001"))
+
+        # 2. HTTP 客户端：复用同一份 KubeDiscovery
+        async with http.Client(
+            "discovery:///order-service.prod:http",
+            discovery=kube_disc,
+            block=True,
+        ) as cli:
+            order_http = order_pb2_http.OrderServiceHTTPClient(cli)
+            reply = await order_http.get_order(order_pb2.GetOrderRequest(id="1001"))
+    ```
+
+=== "本地通过 `kubectl proxy` 调试"
+
+    ```bash
+    # 本地先启动 kube-apiserver 代理
+    kubectl proxy --port=8001
+    ```
+
+    ```python
+    from kratos.contrib.registry.kubernetes import KubeDiscovery
+
+    kube_disc = KubeDiscovery(
+        api_server="http://127.0.0.1:8001",
+        namespace="prod",
+        resource="endpoints",
+    )
+    instances = await kube_disc.get_service("order-service:grpc")
+    ```
+
+### 2. 支持的 `discovery:///` URI 格式与端口推导
+
+`KubeDiscovery` 会自动解析 `discovery:///` 后的目标字符串：
+
+| `discovery:///` 目标 | 解析出的 Service | 解析出的 Namespace | 端口过滤 (`port_hint`) |
+| :--- | :--- | :--- | :--- |
+| `discovery:///order-service` | `order-service` | 当前 Pod Namespace（默认 `default`） | 无（按协议自动匹配） |
+| `discovery:///order-service:9000` | `order-service` | 当前 Pod Namespace | 仅端口号 `9000` |
+| `discovery:///order-service:grpc` | `order-service` | 当前 Pod Namespace | 仅端口名 `grpc` |
+| `discovery:///order-service.prod:9000` | `order-service` | `prod` | 仅端口号 `9000` |
+| `discovery:///order-service.prod.svc.cluster.local:grpc` | `order-service` | `prod` | 仅端口名 `grpc` |
+| `discovery:///prod/order-service:9000` | `order-service` | `prod` | 仅端口号 `9000` |
+
+**协议推导规则**：
+
+- 若 Kubernetes Port 声明了 `appProtocol` 或 `name`（如 `grpc`、`grpcs`、`kubernetes.io/h2c`、`http2`、`http`、`https`），自动生成对应 scheme（如 `grpc://10.244.0.11:9000`、IPv6 自动加方括号 `grpc://[fd00::1]:9000`）。
+- 若端口未命名且无 `appProtocol`，默认同时发射 `default_schemes=("grpc", "http")`，因此同一个 Service 可同时被 gRPC 与 HTTP 客户端发现。
+- 未就绪 Pod（`Endpoints.notReadyAddresses` 或 `EndpointSlice` 中 `conditions.ready == False` / `conditions.terminating == True`）会被自动剔除。
+
+### 3. `Endpoints` vs `EndpointSlices` 与同可用区（Zone）拓扑路由
+
+| 对比维度 | `resource="endpoints"`（默认） | `resource="endpointslices"`（推荐生产） |
+| :--- | :--- | :--- |
+| Kubernetes API | `v1/Endpoints` | `discovery.k8s.io/v1/EndpointSlices` |
+| 大规模服务（>100 Pod） | 单次变更全量推送整个 Endpoints 对象 | 按片（默认每片最多 100 节点）增量更新，自动聚合与去重 |
+| 拓扑元数据 (`metadata`) | `namespace`、`node`、`pod` | 额外提供 **`zone`**（可用区）以及精确的 `ready` / `terminating` 状态 |
+| 双栈（IPv4/IPv6） | 仅主地址族 | 原生支持双栈 Slice 聚合 |
+
+开启 `resource="endpointslices"` 后，可直接结合 `kratos.selector.filter.metadata("zone", ...)` 实现同可用区优先/隔离路由：
+
+```python
+import os
+from kratos.contrib.registry.kubernetes import KubeDiscovery
+from kratos.selector import filter as node_filter, p2c
+from kratos.transport import grpc as kgrpc
+
+kube_disc = KubeDiscovery(resource="endpointslices")
+
+# 仅将流量路由到同可用区 Pod（通过 Downward API 或节点标签注入 POD_ZONE）
+channel = kgrpc.ClientChannel(
+    "discovery:///payment.prod:grpc",
+    discovery=kube_disc,
+    selector_builder=p2c.new_builder(),
+    node_filters=[node_filter.metadata("zone", os.environ["POD_ZONE"])],
+    block=True,
+)
+```
+
+### 4. 与 Headless Service DNS 方案对比
+
+如果只需要最基础的 gRPC 轮询且不想配置任何 RBAC，Python `grpcio` 也可配合 Kubernetes Headless Service（`clusterIP: None`）使用 `dns:///order-service.prod.svc.cluster.local:9000` 与 `grpc.lb_policy_name=round_robin`。两者对比如下：
+
+| 维度 | `KubeDiscovery`（Watch API） | Headless Service + gRPC `dns:///` |
+| :--- | :--- | :--- |
+| Service 改造 | **无需改造**，直接复用现有 `ClusterIP` Service | 必须额外创建 `clusterIP: None` 的 Headless Service |
+| 扩缩容感知延迟 | **毫秒级实时推送**（API Server Watch） | 受 CoreDNS TTL 缓存与 gRPC 重解析周期影响 |
+| 负载均衡与治理 | 完整支持 `WRR`、`P2C(EWMA)`、`Subset(25)`、`zone` 过滤、熔断 | 仅基础 `round_robin`，无延迟自适应与拓扑过滤 |
+| 协议覆盖 | **HTTP + gRPC 统一支持** | 仅 gRPC |
+| RBAC 权限 | 需授予最小只读 `get`/`list`/`watch` 权限 | 无需 RBAC |
+
+### 5. 最小 RBAC 权限清单
+
+为调用方 Pod 使用的 `ServiceAccount` 授予最小只读权限即可（跨命名空间访问时可将 `Role` / `RoleBinding` 替换为 `ClusterRole` / `ClusterRoleBinding`）：
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kratos-kube-discovery-reader
+  namespace: prod
+rules:
+  # 使用 resource="endpoints" 时需要
+  - apiGroups: [""]
+    resources: ["endpoints"]
+    verbs: ["get", "list", "watch"]
+  # 使用 resource="endpointslices" 时需要
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kratos-kube-discovery-reader-binding
+  namespace: prod
+subjects:
+  - kind: ServiceAccount
+    name: my-python-client-sa
+    namespace: prod
+roleRef:
+  kind: Role
+  name: kratos-kube-discovery-reader
+  apiGroup: rbac.authorization.k8s.io
+```
+
+---
+
+## 三、快速接入自定义注册中心
 
 下面演示如何用 ~40 行代码封装一个基于轮询（或 Watch 推送）的自定义 `Discovery`（例如对接你的 Nacos / Consul / Etcd / 内部配置平台）：
 
@@ -112,7 +267,7 @@ disc = registry.MemoryDiscovery(
 
 ---
 
-## 三、负载均衡器与子集路由 (`kratos.selector`)
+## 四、负载均衡器与子集路由 (`kratos.selector`)
 
 ### 1. 内置负载均衡算法
 
